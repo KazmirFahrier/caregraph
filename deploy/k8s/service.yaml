@@ -9,8 +9,9 @@ spec:
       targetPort: 8000
   type: ClusterIP
 ---
-# Restrict egress: the API may reach only the vector DB, the trace collector, and the
-# LLM endpoint — the network-level half of the HIPAA/least-privilege posture.
+# Restrict egress: the API may reach the vector DB, the trace collector, DNS, and any
+# address on port 443 for the LLM provider — the network-level half of the
+# HIPAA/least-privilege posture.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -23,5 +24,8 @@ spec:
     - to:
         - podSelector: { matchLabels: { app: qdrant } }
         - podSelector: { matchLabels: { app: phoenix } }
+    - ports:                             # DNS, or the names above cannot be looked up
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
     - ports:
-        - { protocol: TCP, port: 443 }   # LLM provider over TLS
+        - { protocol: TCP, port: 443 }   # LLM provider over TLS (any address: narrow this)
