@@ -32,7 +32,10 @@ def evaluate(samples: list[Sample]) -> dict[str, float]:
             for s in samples
         ])
         scores = ragas_evaluate(ds, metrics=[faithfulness, answer_relevancy, context_precision])
-        return {k: float(v) for k, v in scores.items()}
+        # The result has one row per sample. Read the columns by name: it has no `items()`.
+        table = scores.to_pandas()
+        return {m.name: float(table[m.name].mean())
+                for m in (faithfulness, answer_relevancy, context_precision)}
     except ImportError:
         return _offline(samples)
 
