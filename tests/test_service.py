@@ -213,6 +213,14 @@ def test_withheld_response_does_not_leak_through_tool_calls() -> None:
     assert "recommended" not in str(out) and "chadsvasc=" not in str(out)  # the result is not
 
 
+def test_withheld_response_does_not_name_its_sources() -> None:
+    svc = build_default_service()
+    out = svc.agent_ask("Should we prescribe an ACE inhibitor and start it today?")
+    assert out["status"] == "interrupted"
+    assert out["citations"] == []
+    assert svc.review(out["resume_token"], "dr_rivera")["citations"]  # the reviewer sees them
+
+
 def test_reviewer_sees_the_draft_and_its_sources() -> None:
     svc = build_default_service()
     token = svc.agent_ask(STROKE_QUESTION)["resume_token"]

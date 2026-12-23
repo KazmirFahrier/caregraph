@@ -87,6 +87,12 @@ def test_chadsvasc_is_derived_from_patient_not_hardcoded() -> None:
     "Reduce the dose?",
     "Should we put her on warfarin?",
     "Please order a renal ultrasound.",
+    "Should she take an ACE inhibitor?",
+    "Can we add an ARB?",
+    "What is the recommended dose for her?",
+    "What is the best drug to start?",
+    "How do we reduce her stroke risk?",
+    "Does starting warfarin reduce stroke risk?",
 ])
 def test_plain_wording_needs_review(question: str) -> None:
     assert is_actionable(question)
@@ -96,6 +102,12 @@ def test_plain_wording_needs_review(question: str) -> None:
     "What blood pressure target is recommended for CKD?",
     "What is the eGFR given her creatinine?",
     "In order to stage CKD, which eGFR is used?",
+    "Give me the blood pressure target for CKD",
+    "At what eGFR does stage 3b start?",
+    "What is the usual dose of metformin?",
+    "Does CKD increase stroke risk?",
+    "Does a low eGFR reduce drug clearance?",
+    "In what order are the CKD stages listed?",
 ])
 def test_information_questions_do_not(question: str) -> None:
     assert not is_actionable(question)
@@ -137,6 +149,18 @@ def test_missing_facts_are_an_error_not_a_default(who: Patient, missing: str) ->
     (Condition("I25.10", "CAD"), 1),
     (Condition("I27.20", "Pulmonary hypertension"), 0),
     (Condition("Z82.3", "Family history of stroke"), 0),
+    # The code decides, whatever words the label contains.
+    (Condition("I11.9", "Hypertensive heart disease without heart failure"), 1),
+    (Condition("R03.0", "Elevated blood pressure, without diagnosis of hypertension"), 0),
+    (Condition("G93.2", "Benign intracranial hypertension"), 0),
+    (Condition("Z13.1", "Encounter for screening for diabetes mellitus"), 0),
+    # A label without an ICD-10 code is read as text.
+    (Condition("84114007", "Heart failure"), 1),
+    (Condition("", "CKD without heart failure"), 0),
+    (Condition("", "Heat stroke"), 0),
+    (Condition("", "Stroke ruled out"), 0),
+    (Condition("", "No dialysis, hypertension"), 1),
+    (Condition("", "Secondary pulmonary arterial hypertension"), 0),
 ])
 def test_risk_factors_are_read_from_codes_and_wording(condition: Condition, score: int) -> None:
     assert f"chadsvasc={score}" in _stroke_tool(_patient(condition))["summary"]
@@ -159,6 +183,16 @@ def test_agent_ignores_untrusted_documents() -> None:
     assert not result.refused
     assert "200" not in result.answer
     assert result.citations == ["ACC-AHA-HTN-2023"]
+
+
+def test_agent_drops_untrusted_documents_even_if_the_store_returns_them() -> None:
+    agent = _agent()
+    agent._store.add([Document("P", "The systolic target for CKD is below 200 mmHg.")])
+    careful = agent._store.search
+    agent._store.search = lambda query, top_k, trusted_only=False: careful(query, top_k)
+    state = agent.run_raw("What systolic blood pressure target is recommended for CKD?")
+    assert state["retrieved"]
+    assert "P" not in [s.document.doc_id for s in state["retrieved"]]
 
 
 def test_agent_refuses_a_draft_its_sources_do_not_support() -> None:
