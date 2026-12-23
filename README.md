@@ -45,10 +45,12 @@ in `AUDIT5.md` still scored 1.0. Those are fixed and have tests.
   mentions in wording it was not trained on (`scripts/finetune_demo.py`).
 - **The review trigger is a word list.** It holds some harmless questions and can miss
   unusual wording. A plain stroke-risk question still shows what the score means for
-  anticoagulation without review.
+  anticoagulation without review. That line carries a tool tag and no citation: the rule
+  "no source, no answer" belongs to the RAG pipeline, not to the agent.
 - **There is no login.** `approver_id` is recorded as given, not verified.
-- **PHI redaction is pattern-based.** Names, street addresses and most other
-  identifiers are not detected, and the check before output repeats the same patterns.
+- **PHI redaction is pattern-based.** Names, street addresses, short dates such as "3/14"
+  and most other identifiers are not detected, and the check before output repeats the
+  same patterns.
 - **The audit log and paused runs live in memory** and are lost on restart.
 - **Traces are returned with each response** and are not sent to Phoenix.
 
@@ -69,7 +71,7 @@ python scripts/eval_gate.py         # Phase-4 eval + red-team CI gate (exit 1 on
 python scripts/serve_demo.py        # Phase-5 service core + trace spans (offline)
 uvicorn caregraph.serve.app:app     # Phase-5 real API (needs: pip install -e ".[serve]")
 python -m pip install -e ".[dev]"   # test and lint tools
-python -m pytest -q                 # 153 tests
+python -m pytest -q                 # 191 tests
 ruff check src tests && mypy --strict src/caregraph   # both clean
 ```
 

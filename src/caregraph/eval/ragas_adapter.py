@@ -4,6 +4,8 @@ Uses the real `ragas` package when the `eval` extra is installed (LLM-judged
 faithfulness / answer relevancy / context precision); otherwise falls back to the
 deterministic offline metrics in `ragas_metrics.py`. Callers get the same dict shape
 either way, so CI runs offline and a nightly job can run the LLM-judged version.
+With `ragas` installed but no key for its judge model, the call raises. It does not fall
+back, because offline scores must not pass for judged ones.
 """
 from __future__ import annotations
 
