@@ -60,6 +60,12 @@ def test_non_state_abbreviations_are_not_over_redacted() -> None:
     assert "[ZIP]" not in r.redact("IV 50000 units").text
 
 
+@pytest.mark.parametrize("text", [
+    "MRN: 0099887", "MRN is 0099887", "medical record 0099887", "Medical record number: 0099887"])
+def test_record_numbers_are_redacted(text: str) -> None:
+    assert PHIRedactor().redact(text).text == "[MRN]"
+
+
 @pytest.mark.parametrize("text, expected", [
     ("At 2026-06-01T09:30:00Z", "At [DATE]"),
     ("At 2026-06-01T09:30:00.000+05:30 in clinic", "At [DATE] in clinic"),
@@ -67,12 +73,20 @@ def test_non_state_abbreviations_are_not_over_redacted() -> None:
     ("Seen June 1, 2026", "Seen [DATE]"),
     ("Seen 1st Jun 2026", "Seen [DATE]"),
     ("Seen in June 2026", "Seen in [DATE]"),
+    ("The 5th of June 2026", "The [DATE]"),
+    ("Seen June 1, feels well", "Seen [DATE], feels well"),
+    ("Seen on 1 June", "Seen on [DATE]"),
+    ("Seen 1-Jun-2026", "Seen [DATE]"),
+    ("Seen 2026/06/01", "Seen [DATE]"),
+    ("Seen 06.01.2026", "Seen [DATE]"),
+    ("Seen in may 2026", "Seen in [DATE]"),
 ])
 def test_dates_are_removed_whole(text: str, expected: str) -> None:
     assert PHIRedactor().redact(text).text == expected
 
 
 @pytest.mark.parametrize("text", [
-    "The 2023 guideline", "eGFR of 45 to 59 mL/min", "LOINC 8480-6", "range 2000-20"])
+    "The 2023 guideline", "eGFR of 45 to 59 mL/min", "LOINC 8480-6", "range 2000-20",
+    "CKD stage 3 may progress", "The dose may 2000 mg exceed"])
 def test_years_and_ranges_are_kept(text: str) -> None:
     assert PHIRedactor().redact(text).text == text

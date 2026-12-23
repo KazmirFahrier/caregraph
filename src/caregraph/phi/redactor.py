@@ -1,18 +1,16 @@
 """PHI redaction guardrail.
 
 HIPAA Safe Harbor names 18 identifier categories. This module ships a fast,
-dependency-free regex baseline covering the highest-risk ones and exposes the same
-interface Microsoft Presidio uses, so a Presidio analyzer can be dropped in for
-production NER-based detection without changing callers.
+dependency-free regex baseline covering the highest-risk ones. A recognizer such as
+Microsoft Presidio would fit behind `redact()`; that adapter is not written.
 
 Design: the guardrail *blocks* — `assert_clean()` raises on residual PHI rather than
 logging and continuing. Loud failure over silent leakage.
 
 Known limitation (AUDIT2 A2-L2): person names are a Safe Harbor identifier that a
 regex baseline cannot reliably detect, so this module does NOT redact names. Name /
-`PERSON` detection requires the NER path (`pip install caregraph[phi]`, Presidio)
-behind this same interface. The synthetic pipeline avoids surfacing patient names
-(it references patient ids), but production must enable the Presidio recognizer.
+`PERSON` detection needs a trained recognizer such as Presidio. The synthetic pipeline
+avoids surfacing patient names (it references patient ids), but production must add one.
 """
 from __future__ import annotations
 
@@ -26,14 +24,20 @@ from dataclasses import dataclass, field
 # bare 5-digit number is far more likely to be a lab value, specimen id, or dosage
 # than a postal code, so redacting every `\d{5}` corrupts clinical text. ZIP only
 # fires when preceded by a "zip"/"postal" cue or a US state abbreviation.
-_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
-          r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?")
+_MONTHS = (r"jan(?:uary)?|feb(?:ruary)?|apr(?:il)?|june?|july?|aug(?:ust)?|"
+           r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
+_MONTH = rf"(?:{_MONTHS}|mar(?:ch)?|may)\.?"
+# "Stage 3 may progress" is not a date, so after a day these two need a capital letter.
+_MONTH_AFTER_DAY = rf"(?:{_MONTHS}|(?-i:Mar(?:ch)?|MAR(?:CH)?|May|MAY))\.?"
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+_NOT_A_DOSE = r"(?!\d|[.,]\d|\s*(?:mg|mcg|g|ml|units?|iu|mmol|meq|%))"
 _YEAR = r"(?:19|20)\d{2}"
 _TIME = r"[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
 
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
-    ("MRN", re.compile(r"\bMRN[:#]?\s*\d{5,10}\b", re.IGNORECASE)),
+    ("MRN", re.compile(r"\b(?:MRN|medical record(?: number| no\.?)?)(?: is)?[:#]?\s*\d{5,10}\b",
+                       re.IGNORECASE)),
     ("PHONE", re.compile(r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b")),
     ("EMAIL", re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")),
     # ISO 8601 dates as used in every FHIR `effectiveDateTime` — a HIPAA identifier.
@@ -41,16 +45,19 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("DATE", re.compile(rf"\b\d{{4}}-\d{{2}}-\d{{2}}(?:{_TIME})?(?!\d)")),
     ("DATE", re.compile(rf"\b{_YEAR}-(?:0[1-9]|1[0-2])\b(?!-)")),  # FHIR year and month
     ("DATE", re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b")),
-    # Written dates. Safe Harbor allows the year alone, so "in 2023" is left as it is.
-    ("DATE", re.compile(rf"\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+{_YEAR}\b", re.IGNORECASE)),
-    ("DATE", re.compile(
-        rf"\b(?:\d{{1,2}}(?:st|nd|rd|th)?\s+)?{_MONTH},?\s+{_YEAR}\b", re.IGNORECASE)),
+    ("DATE", re.compile(rf"\b(?:\d{{1,2}}[.-]\d{{1,2}}[.-]{_YEAR}|{_YEAR}/\d{{1,2}}/\d{{1,2}})\b")),
+    # Written dates. Safe Harbor allows the year alone, so "in 2023" is left as it is, but a
+    # day and month count even without a year. "Seen 6/1" is not caught: strength is written
+    # "5/5" and pain "6/10".
+    ("DATE", re.compile(rf"\b(?:{_DAY}[\s-]+(?:of\s+)?)?{_MONTH},?[\s-]+{_YEAR}\b{_NOT_A_DOSE}",
+                        re.IGNORECASE)),
+    ("DATE", re.compile(rf"\b{_MONTH}\s+{_DAY}(?:,?\s+{_YEAR})?\b{_NOT_A_DOSE}", re.IGNORECASE)),
+    ("DATE", re.compile(rf"\b{_DAY}\s+(?:of\s+)?{_MONTH_AFTER_DAY}(?!\w)", re.IGNORECASE)),
     # Cue-word ZIP (case-insensitive): "zip 02139", "postal code: 02139-1234".
     ("ZIP", re.compile(r"(?:zip|postal)(?:\s+code)?[:#]?\s*\d{5}(?:-\d{4})?\b", re.IGNORECASE)),
     # State-abbreviation ZIP: only real USPS state codes, so clinical abbreviations
     # like "IV 50000" or "PO 40000" are not mistaken for an address (A3-L2). Codes
-    # that are also medical abbreviations (e.g. "CT") remain inherently ambiguous —
-    # the Presidio NER path resolves those.
+    # that are also medical abbreviations (e.g. "CT") remain inherently ambiguous.
     ("ZIP", re.compile(
         r"\b(?:A[LKZR]|C[AOT]|D[EC]|FL|GA|HI|I[DLNA]|K[SY]|LA|M[EDAINSOT]|"
         r"N[EVHJMYCD]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[TA]|W[AVIY])\s+\d{5}(?:-\d{4})?\b")),

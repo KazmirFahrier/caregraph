@@ -33,34 +33,51 @@ from caregraph.phi.redactor import PHIRedactor
 from caregraph.rag.vectorstore import VectorStore
 from caregraph.tools.server import ToolServer
 
-# Whole words that ask for a change in treatment. A word list errs toward review ("does
-# CKD increase stroke risk?" is held) and can still miss unusual wording.
+# Whole words that ask for a change in treatment. A word list errs toward review ("when
+# should metformin be stopped?" is held) and can still miss unusual wording.
 _ACTION = re.compile(
     r"\b(?:prescrib\w*|(?:re)?start(?:s|ed|ing)?|begin\w*|give|administer\w*|initiat\w*|"
     r"resum\w*|adjust\w*|increas\w*|decreas\w*|reduc(?:e|es|ing)|doubl\w*|halv\w*|"
     r"stop\w*|discontinu\w*|hold|withhold|taper\w*|wean\w*|switch\w*|titrat\w*|"
-    r"(?<!in )order|dose|put (?:\w+ ){1,3}on)\b")
+    r"(?<!in )order|dose|put (?:\w+ ){1,3}on|"
+    r"(?:should|can|could|may|must) (?:\w+ ){1,4}?(?:take|add|use|try|treat|be on))\b")
+_PERSON = r"(?:she|he|they|we|i|her|him|them|his|their|my|patient|woman|man|year)"
+# Uses of those words that ask for a fact and not for treatment. They are taken out before
+# the search, so any other action word in the same question still counts.
+_FACT = re.compile(
+    r"\bgive (?:me|us) (?:the|a|an|her|his|their)\b|"         # "give me the target"
+    r"\bdoes (?:\w+ )?stage \w+ (?:start|begin)\b|"           # "when does stage 3b start?"
+    r"\bin what order\b|"
+    rf"\bwhat (?:is|are) the (?:usual|typical|standard|normal|maximum|recommended) "
+    rf"(?:\w+ )?dose\b(?!.*\b{_PERSON}\b)")                    # not "... dose for her"
+# "Does CKD increase stroke risk?", but not "how do we reduce her stroke risk?"
+_EFFECT = re.compile(rf"^((?:how )?(?:does|do)\b(?!.*\b{_PERSON}\b)(?: (?!to\b)[\w-]+){{1,5}}?) "
+                     r"(?:increase|decrease|reduce)\b")
 _WORD = re.compile(r"[a-z0-9]+")
 
 # CHA2DS2-VASc inputs: ICD-10-CM code prefixes, then wording for uncoded entries.
 _RISK_FACTORS: dict[str, tuple[tuple[str, ...], str]] = {
     "chf": (("I50", "I11.0", "I13.0", "I13.2"), r"heart failure"),
     "hypertension": (("I10", "I11", "I12", "I13", "I15"),
-                     r"(?<!pulmonary )(?<!ocular )(?<!portal )hypertension"),
+                     r"(?<!pulmonary )(?<!pulmonary arterial )(?<!ocular )(?<!portal )"
+                     r"(?<!intracranial )hypertension"),
     "diabetes": (("E08", "E09", "E10", "E11", "E13"), r"diabetes(?! insipidus)"),
     "stroke_history": (("I63", "I69.3", "I74", "G45.0", "G45.1", "G45.8", "G45.9", "Z86.73"),
-                       r"stroke|tia|transient ischemic attack"),
+                       r"(?<!heat )stroke|tia|transient ischemic attack"),
     "vascular_disease": (("I21", "I22", "I25", "I70", "I73.9"),
                          r"vascular disease|myocardial infarction|coronary artery disease|"
                          r"peripheral arter\w+ disease"),
     "atrial_fibrillation": (("I48",), r"atrial (?:fibrillation|flutter)"),
 }
-_NOT_THIS_PATIENT = re.compile(r"^(?:no|denies|family history)\b")
+_ICD10 = re.compile(r"[A-Z]\d")
+# Read from the words before a match, back to the last comma: "without heart failure".
+_NOT_THIS_PATIENT = re.compile(r"\b(?:no|not|denies|without|family history)\b[^,;]*$")
 
 
 def is_actionable(question: str) -> bool:
     """True when a question asks for a change in treatment and needs clinician review."""
-    return _ACTION.search(question.lower()) is not None
+    text = _EFFECT.sub(r"\1", _FACT.sub(" ", question.strip().lower()))
+    return _ACTION.search(text) is not None
 
 
 def _overlaps(answer: str, context: str, threshold: float = 0.3) -> bool:
@@ -179,12 +196,15 @@ class ClinicalAgent:
     def _has(self, factor: str) -> bool:
         prefixes, wording = _RISK_FACTORS[factor]
         # Word boundaries so "tia" does not fire on "essenTIAl", etc.
-        pattern = re.compile(rf"\b(?:{wording})\b")
+        pattern = re.compile(rf"\b(?:{wording})\b(?! ruled out)")
         for c in self._patient.conditions:
+            if _ICD10.match(c.code):
+                # The code decides. I11.9 is labelled "... without heart failure".
+                if c.code.startswith(prefixes):
+                    return True
+                continue
             text = c.display.lower()
-            if c.code.startswith(prefixes):
-                return True
-            if pattern.search(text) and not _NOT_THIS_PATIENT.search(text):
+            if any(not _NOT_THIS_PATIENT.search(text[:m.start()]) for m in pattern.finditer(text)):
                 return True
         return False
 
