@@ -1,7 +1,7 @@
-"""Phase-3 demo: fine-tuning ablation. Runs offline in seconds, no GPU.
+"""Phase-3 demo: problem-list extraction. Runs offline in seconds, no GPU.
 
-Trains the LoRA-proxy extractor on synthetic clinical notes and compares it against
-the untrained base and the prompt-only keyword baseline on a held-out split.
+Trains a logistic regression on synthetic clinical notes and compares it against a
+majority baseline and a keyword baseline on a held-out split. No LLM is fine-tuned here.
 
     python scripts/finetune_demo.py
 """
@@ -12,13 +12,14 @@ from caregraph.finetune import (
     LogisticExtractor,
     MajorityBaseline,
     compare_models,
+    unseen_wording,
 )
 from caregraph.finetune.dataset import make_split, to_sft_jsonl
 
 
 def main() -> None:
-    # Held-out split: one paraphrase per label is kept out of training, so the
-    # fine-tuned score reflects generalization to unseen phrasings, not memorization.
+    # Held-out split: one paraphrase per label is kept out of training. The overall score
+    # mixes seen and unseen wording, so the unseen part is reported on its own below.
     train, test = make_split(n=240, seed=7, test_frac=0.25)
 
     base = MajorityBaseline().fit(train)
@@ -26,7 +27,7 @@ def main() -> None:
     tuned = LogisticExtractor().fit(train)
 
     print("=" * 72)
-    print("CareGraph — Phase 3 fine-tuning ablation (problem-list extraction)")
+    print("CareGraph — Phase 3 problem-list extraction")
     print("=" * 72)
     print(f"train={len(train)}  test={len(test)}  labels are multi-label per note")
     print("\nExample SFT record (what the QLoRA trainer consumes):")
@@ -44,9 +45,11 @@ def main() -> None:
         print(f"{r.model:<28}{r.precision:>10.3f}{r.recall:>10.3f}{r.f1:>8.3f}")
 
     best = max(rows, key=lambda r: r.f1)
-    print(f"\nBest: {best.model} (F1={best.f1:.3f}). The keyword prompt misses paraphrased")
-    print("mentions ('renal impairment', 'reduced ejection fraction'); the fine-tuned")
-    print("model learns them from data. Real GPU path: caregraph/finetune/lora.py")
+    found, total = unseen_wording(tuned.predict, test)
+    print(f"\nBest: {best.model} (F1={best.f1:.3f}). It learns paraphrases it was trained on")
+    print("('renal impairment', 'reduced ejection fraction'), which keywords miss.")
+    print(f"Wording it never saw in training: {found} of {total} mentions found. Closing that")
+    print("gap is the reason for the LLM path in caregraph/finetune/lora.py (not run yet).")
 
 
 if __name__ == "__main__":

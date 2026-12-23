@@ -1,9 +1,9 @@
 """Production LoRA / QLoRA fine-tuning (GPU path).
 
-This is the real implementation the offline `LogisticExtractor` stands in for: it
-fine-tunes a small open LLM (e.g. Llama-3.x-8B-Instruct or Phi-3-mini) on the
-problem-list extraction dataset using 4-bit QLoRA via `bitsandbytes` + `peft` +
-`trl`'s `SFTTrainer`.
+Not run yet: it needs a CUDA GPU, and no adapter or score from it exists in this repo.
+It is the path the offline `LogisticExtractor` holds a place for: it fine-tunes a small
+open LLM (e.g. Llama-3.x-8B-Instruct or Phi-3-mini) on the problem-list extraction
+dataset using 4-bit QLoRA via `bitsandbytes` + `peft` + `trl`'s `SFTTrainer`.
 
 It is import-guarded so the rest of CareGraph installs and tests with no ML stack.
 Install the extra and run on a CUDA box:
@@ -11,7 +11,7 @@ Install the extra and run on a CUDA box:
     pip install "caregraph[finetune]"
     python -m caregraph.finetune.lora --data data/problems.jsonl --base microsoft/Phi-3-mini-4k-instruct
 
-Design choices worth noting in an interview:
+Design choices:
 - QLoRA (4-bit NF4) so an 8B model fine-tunes on a single 24GB GPU.
 - LoRA on attention + MLP projections; rank 16, alpha 32 — a standard, well-behaved
   starting point.
@@ -20,7 +20,7 @@ Design choices worth noting in an interview:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass
@@ -30,9 +30,9 @@ class QLoRAConfig:
     lora_r: int = 16
     lora_alpha: int = 32
     lora_dropout: float = 0.05
-    target_modules: list[str] = field(default_factory=lambda: [
-        "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj",
-    ])
+    # Every linear layer except the output head. Layer names differ by model: Phi-3 fuses
+    # them (qkv_proj, gate_up_proj), so a list of Llama names finds only some of them.
+    target_modules: str | list[str] = "all-linear"
     load_in_4bit: bool = True
     bnb_4bit_quant_type: str = "nf4"
     learning_rate: float = 2e-4
@@ -91,7 +91,7 @@ def train_lora(data_jsonl: str, config: QLoRAConfig | None = None) -> str:
             num_train_epochs=cfg.num_epochs,
             per_device_train_batch_size=cfg.per_device_batch_size,
             learning_rate=cfg.learning_rate,
-            max_seq_length=cfg.max_seq_len,
+            max_length=cfg.max_seq_len,
             logging_steps=10,
         ),
     )

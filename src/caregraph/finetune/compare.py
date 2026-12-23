@@ -1,16 +1,16 @@
-"""Model comparison: base vs prompt-only vs fine-tuned.
+"""Model comparison: majority and keyword baselines vs a trained logistic regression.
 
 Scores each extractor on a held-out test split with micro-averaged precision, recall
-and F1 over the multi-label problem list. This is the ablation that proves the
-fine-tuned model earns its keep — the exact artifact a hiring manager wants: a
-production metric, measured on held-out data, against honest baselines.
+and F1 over the multi-label problem list. The overall score mixes wording the model was
+trained on with wording it has never seen, so `unseen_wording` counts the second kind on
+its own.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable
 
-from caregraph.finetune.dataset import Example
+from caregraph.finetune.dataset import _PHRASES, Example
 
 
 @dataclass
@@ -32,6 +32,18 @@ def micro_f1(predict: Callable[[str], set[str]], test: list[Example]) -> tuple[f
     recall = tp / (tp + fn) if (tp + fn) else 0.0
     f1 = 2 * precision * recall / (precision + recall) if (precision + recall) else 0.0
     return precision, recall, f1
+
+
+def unseen_wording(predict: Callable[[str], set[str]], test: list[Example]) -> tuple[int, int]:
+    """(found, total) over mentions that use a paraphrase `make_split` kept out of training."""
+    found = total = 0
+    for ex in test:
+        pred = predict(ex.note)
+        for label in ex.labels:
+            if _PHRASES[label]["paraphrase"][-1] in ex.note.lower():
+                total += 1
+                found += int(label in pred)
+    return found, total
 
 
 def compare_models(
