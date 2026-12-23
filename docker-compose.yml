@@ -11,6 +11,8 @@ services:
     depends_on:
       - qdrant
       - phoenix
+    # The API stops if Qdrant is not up yet, instead of serving nothing. Try again.
+    restart: on-failure
 
   qdrant:
     image: qdrant/qdrant:latest

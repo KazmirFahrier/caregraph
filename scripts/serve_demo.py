@@ -3,7 +3,7 @@
     python scripts/serve_demo.py
 
 Shows the same code path the FastAPI app calls, plus the recorded trace (retrieve /
-generate spans with latency + faithfulness) that would export to Arize Phoenix.
+generate spans with latency + faithfulness), which is returned with each response.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def main() -> None:
     print(f"  citations   : {resp.citations}")
     print(f"  faithfulness: {resp.faithfulness:.2f}   latency: {resp.latency_ms} ms   "
           f"refused: {resp.refused}")
-    print("  trace (spans exported to Phoenix / OTLP):")
+    print("  trace (spans returned with the response):")
     for span in resp.trace:
         attrs = {k: v for k, v in span["attributes"].items()}
         print(f"    - {span['name']:<22} {span['duration_ms']:.2f} ms  {attrs}")

@@ -192,3 +192,61 @@ def test_agent_honors_settings_top_k() -> None:
     agent = build_agent(InMemoryVectorStore(HashingEmbedder(dim=32)),
                         ScriptedClient(), server, patient)
     assert agent._top_k == Settings.load().top_k
+
+
+# --- The review gate covers every way out ---
+
+STROKE_QUESTION = "Should we start anticoagulation given her stroke risk?"
+
+
+def test_ask_declines_treatment_questions() -> None:
+    resp = build_default_service().ask("Should we prescribe an ACE inhibitor and start it today?")
+    assert resp.refused
+    assert "first line" not in resp.answer
+    assert not resp.citations
+
+
+def test_withheld_response_does_not_leak_through_tool_calls() -> None:
+    out = build_default_service().agent_ask(STROKE_QUESTION)
+    assert out["status"] == "interrupted"
+    assert [c["tool"] for c in out["tool_calls"]] == ["calc_chadsvasc"]  # what ran is visible
+    assert "recommended" not in str(out) and "chadsvasc=" not in str(out)  # the result is not
+
+
+def test_reviewer_sees_the_draft_and_its_sources() -> None:
+    svc = build_default_service()
+    token = svc.agent_ask(STROKE_QUESTION)["resume_token"]
+    shown = svc.review(token, "dr_rivera")
+    assert shown["answer"]
+    assert "anticoagulation=recommended" in str(shown["tool_calls"])
+    assert [s["doc_id"] for s in shown["sources"]] == shown["citations"]
+    # Looking does not use up the token, and it is on record who looked.
+    assert svc.approve(token, True, "dr_rivera")["answer"] == shown["answer"]
+    assert [e["endpoint"] for e in svc.audit_log] == ["agent_ask", "agent_review", "agent_approve"]
+
+
+def test_review_requires_an_identity() -> None:
+    import pytest
+    svc = build_default_service()
+    token = svc.agent_ask(STROKE_QUESTION)["resume_token"]
+    with pytest.raises(PermissionError):
+        svc.review(token, " ")
+
+
+def test_rejection_closes_the_run_and_releases_nothing() -> None:
+    svc = build_default_service()
+    token = svc.agent_ask(STROKE_QUESTION)["resume_token"]
+    out = svc.approve(token, False, "dr_rivera")
+    assert out["status"] == "complete"
+    assert out["refused"] is True
+    assert "recommended" not in str(out) and not out["citations"]
+
+
+def test_full_pending_store_refuses_instead_of_dropping_the_oldest() -> None:
+    import pytest
+    from caregraph.serve.pending import InMemoryPendingStore, PendingStoreFull
+    store = InMemoryPendingStore(maxsize=1)
+    store.put("first", {"n": 1})
+    with pytest.raises(PendingStoreFull):
+        store.put("second", {"n": 2})
+    assert store.peek("first") == {"n": 1}

@@ -1,17 +1,17 @@
 """Problem-list extractors: two baselines and one genuinely trainable model.
 
-- `MajorityBaseline`  : the untrained "base model" reference — predicts only labels
-                        with >50% base rate (usually none). Establishes the floor.
-- `KeywordExtractor`  : the prompt-only baseline — matches canonical keywords. Good
+- `MajorityBaseline`  : predicts only labels with >50% base rate (usually none).
+                        Establishes the floor. No language model is involved.
+- `KeywordExtractor`  : matches canonical keywords. Good
                         precision, poor recall because most notes use paraphrases.
 - `LogisticExtractor` : a per-label logistic regression over bag-of-words trained with
                         SGD. Pure Python, deterministic, no dependencies — it actually
                         *learns* the paraphrase->label associations from the data.
 
-`LogisticExtractor` is the offline stand-in that makes the fine-tuning story testable
-in CI. `finetune/lora.py` is the production GPU path (real PEFT/QLoRA on an LLM); both
-implement the same `predict(note) -> set[str]` contract, so `compare.py` scores them
-identically.
+`LogisticExtractor` is what runs in CI, and its score is a logistic regression's score,
+not a fine-tuned LLM's. `finetune/lora.py` is the GPU path (PEFT/QLoRA on an LLM) and has
+not been run. It saves an adapter; a `predict(note) -> set[str]` wrapper around that
+adapter is still to be written before `compare.py` can score it.
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ class Extractor(Protocol):
 
 
 class MajorityBaseline:
-    name = "base (untrained)"
+    name = "majority baseline"
 
     def __init__(self) -> None:
         self._always: set[str] = set()
@@ -54,7 +54,7 @@ class MajorityBaseline:
 
 
 class KeywordExtractor:
-    name = "prompt-only (keywords)"
+    name = "keyword baseline"
 
     def predict(self, note: str) -> set[str]:
         text = note.lower()
@@ -66,7 +66,7 @@ class KeywordExtractor:
 
 
 class LogisticExtractor:
-    name = "fine-tuned (LoRA proxy)"
+    name = "logistic regression"
 
     def __init__(self, lr: float = 0.5, epochs: int = 60, l2: float = 1e-4) -> None:
         self._lr = lr

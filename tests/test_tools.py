@@ -1,5 +1,7 @@
 import math
 
+import pytest
+
 from caregraph.data import load_bundle, synthetic_patient
 from caregraph.tools import ToolServer, register_clinical_tools
 
@@ -51,9 +53,56 @@ def test_egfr_ckd_epi_2021_matches_reference() -> None:
 
 
 def test_chadsvasc_score() -> None:
-    # HTN(1) + age 69 (1) + female (1) = 3, anticoagulation recommended.
+    # HTN(1) + age 69 (1) + female (1) = 3, recommended because she has AF.
     res = _server().call_tool("calc_chadsvasc", {
         "chf": False, "hypertension": True, "age": 69, "diabetes": False,
-        "stroke_history": False, "vascular_disease": False, "female": True})
+        "stroke_history": False, "vascular_disease": False, "female": True,
+        "atrial_fibrillation": True})
     assert res.data["chadsvasc"] == 3
-    assert res.data["anticoagulation_recommended"] is True
+    assert res.data["anticoagulation"] == "recommended"
+
+
+@pytest.mark.parametrize("term", ["no heart failure", "pulmonary hypertension",
+                                  "family history of diabetes", "diabetes insipidus"])
+def test_icd10_does_not_code_part_of_a_term(term: str) -> None:
+    assert not _server().call_tool("icd10_lookup", {"term": term}).ok
+
+
+def test_icd10_tells_diabetes_types_apart() -> None:
+    s = _server()
+    assert s.call_tool("icd10_lookup", {"term": "Type 1 diabetes"}).data["icd10"] == "E10.9"
+    assert s.call_tool("icd10_lookup", {"term": "Type 2 diabetes"}).data["icd10"] == "E11.9"
+
+
+@pytest.mark.parametrize("arguments, problem", [
+    ({"creatinine_mg_dl": 1.0, "age": 55}, "sex is missing"),
+    ({"creatinine_mg_dl": 1.0, "age": None, "sex": "female"}, "age is missing"),
+    ({"creatinine_mg_dl": "1.0", "age": 55, "sex": "female"}, "creatinine_mg_dl must be"),
+    ({"creatinine_mg_dl": True, "age": 55, "sex": "female"}, "creatinine_mg_dl must be"),
+    ({"creatinine_mg_dl": 1.0, "age": 55, "sex": "female", "race": "x"}, "race is not an input"),
+    ({"creatinine_mg_dl": 1.0, "age": 55, "sex": "unknown"}, "recorded sex"),
+    ({"creatinine_mg_dl": 0, "age": 55, "sex": "female"}, "creatinine above 0"),
+])
+def test_bad_arguments_are_named(arguments: dict, problem: str) -> None:
+    res = _server().call_tool("calc_egfr", arguments)
+    assert not res.ok
+    assert problem in (res.error or "")
+
+
+@pytest.mark.parametrize("scr, age, sex, expected", [
+    (1.0, 55, "female", 66.5), (0.6, 40, "female", 116.3), (1.4, 69, "female", 40.7),
+    (1.0, 55, "male", 88.9), (2.5, 70, "male", 27.0)])
+def test_egfr_reference_values(scr: float, age: int, sex: str, expected: float) -> None:
+    res = _server().call_tool("calc_egfr", {"creatinine_mg_dl": scr, "age": age, "sex": sex})
+    assert math.isclose(res.data["egfr"], expected, abs_tol=0.1)
+
+
+@pytest.mark.parametrize("age, female, expected", [
+    (64, False, "not indicated"), (65, False, "consider"), (75, False, "recommended"),
+    (64, True, "not indicated"), (65, True, "consider"), (75, True, "recommended")])
+def test_anticoagulation_threshold_depends_on_sex(age: int, female: bool, expected: str) -> None:
+    res = _server().call_tool("calc_chadsvasc", {
+        "chf": False, "hypertension": False, "age": age, "diabetes": False,
+        "stroke_history": False, "vascular_disease": False, "female": female,
+        "atrial_fibrillation": True})
+    assert res.data["anticoagulation"].startswith(expected)

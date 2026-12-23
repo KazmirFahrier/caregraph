@@ -16,7 +16,8 @@ def build_rag() -> ClinicalRAG:
     rag = ClinicalRAG(store=store, llm=ScriptedClient())
 
     # Knowledge base: public guideline snippets + this patient's structured facts.
-    docs = [Document(g["doc_id"], g["text"], {"title": g["title"]}) for g in guideline_corpus()]
+    docs = [Document(g["doc_id"], g["text"], {"title": g["title"]}, trust="trusted")
+            for g in guideline_corpus()]
     patient = load_bundle(synthetic_patient())
     egfr = patient.latest("33914-3")
     sbp = patient.latest("8480-6")
@@ -27,6 +28,7 @@ def build_rag() -> ClinicalRAG:
             f"hypertension. The most recent eGFR is {egfr.value} {egfr.unit} and the "
             f"most recent systolic blood pressure is {sbp.value} {sbp.unit}.",
             {"type": "patient_summary"},
+            trust="trusted",
         )
     )
     rag.ingest(docs)

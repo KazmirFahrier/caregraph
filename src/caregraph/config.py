@@ -18,6 +18,9 @@ class Settings:
     qdrant_url: str | None = field(default_factory=lambda: os.getenv("QDRANT_URL"))
     # Fail loudly rather than degrade: refuse answers without citations.
     require_citations: bool = True
+    # Share of answer sentences that must be supported. 1.0 means every one: a single
+    # unsupported sentence is enough to do harm in a clinical answer.
+    min_faithfulness: float = 1.0
 
     @classmethod
     def load(cls) -> "Settings":

@@ -6,17 +6,21 @@ Import-guarded so the core installs/tests without FastAPI. Run the service with:
     uvicorn caregraph.serve.app:app --host 0.0.0.0 --port 8000
 
 Endpoints:
-    GET  /health         liveness/readiness probe (used by the K8s manifests)
+    GET  /health         liveness probe: the process is up
+    GET  /ready          readiness probe: the vector store answers a search
     GET  /tools          MCP tools/list passthrough
     POST /ask            grounded clinical RAG answer + trace
     POST /agent/ask      full agent run; actionable requests return a resume_token
                          and a withheld answer (no recommendation leaks)
+    POST /agent/review   what a clinician must read before signing: draft + evidence
     POST /agent/approve  clinician sign-off that resumes an interrupted run
 """
-from __future__ import annotations
-
+# No `from __future__ import annotations` here. It turns the annotations into strings,
+# and FastAPI cannot resolve `Query` or `Approval` from a string because they are
+# defined inside `create_app`. Every POST then fails with 422.
 from typing import Any
 
+from caregraph.serve.pending import PendingStoreFull
 from caregraph.serve.service import build_default_service
 
 
@@ -43,6 +47,10 @@ def create_app() -> Any:
     class Query(BaseModel):
         question: str
 
+    class Review(BaseModel):
+        resume_token: str
+        approver_id: str  # same identity rule as Approval
+
     class Approval(BaseModel):
         resume_token: str
         approved: bool = True
@@ -51,6 +59,12 @@ def create_app() -> Any:
     @app.get("/health")
     def health() -> dict[str, str]:
         return service.health()
+
+    @app.get("/ready")
+    def ready() -> dict[str, str]:
+        if not service.ready():
+            raise HTTPException(status_code=503, detail="vector store is not answering")
+        return {"status": "ready"}
 
     @app.get("/tools")
     def tools(_: str = Depends(require_auth)) -> list[dict[str, Any]]:
@@ -63,7 +77,19 @@ def create_app() -> Any:
 
     @app.post("/agent/ask")
     def agent_ask(q: Query, _: str = Depends(require_auth)) -> dict[str, Any]:
-        return service.agent_ask(q.question)
+        try:
+            return service.agent_ask(q.question)
+        except PendingStoreFull as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/agent/review")
+    def agent_review(r: Review, _: str = Depends(require_auth)) -> dict[str, Any]:
+        try:
+            return service.review(r.resume_token, r.approver_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
 
     @app.post("/agent/approve")
     def agent_approve(a: Approval, _: str = Depends(require_auth)) -> dict[str, Any]:
@@ -78,7 +104,12 @@ def create_app() -> Any:
 
 
 # Module-level ASGI app for `uvicorn caregraph.serve.app:app`.
-try:  # pragma: no cover - exercised only with the serve extra installed
-    app = create_app()
-except RuntimeError:
+# Without the serve extra the module still imports, with nothing to serve. Any other
+# failure (no Qdrant client, database unreachable) must stop the process, not leave
+# an empty app that answers every request with a 500.
+try:
+    import fastapi  # noqa: F401
+except ImportError:
     app = None
+else:
+    app = create_app()

@@ -5,8 +5,9 @@ multi-label set from a fixed vocabulary. This is a realistic fine-tuning target
 (structured extraction from clinical text) and it is deliberately constructed so a
 naive keyword prompt *cannot* solve it: most condition mentions use paraphrases
 (e.g. "renal impairment" for CKD, "reduced ejection fraction" for heart failure)
-that share no canonical keyword. A fine-tuned model learns these associations from
-data; a keyword prompt does not. That is the whole point of the phase.
+that share no canonical keyword. A trained model learns the associations it has seen
+examples of; a keyword match does not. Wording that is new to both is still missed by
+the bag-of-words model here, and that is the case for fine-tuning a language model.
 
 All notes are synthetic. No real PHI.
 """
@@ -92,9 +93,9 @@ def make_split(n: int = 240, seed: int = 7, paraphrase_prob: float = 0.75,
     """Train/test split that holds one paraphrase per label OUT of training.
 
     The test set can use every paraphrase, including the held-out ones, so a model
-    that merely memorized training phrasings scores below 1.0 — the fine-tuned
-    number then reflects generalization to unseen clinical language, not leakage
-    (see AUDIT.md L3).
+    that merely memorized training phrasings scores below 1.0 (see AUDIT.md L3). The
+    overall score is still mostly familiar wording. To measure generalization, score
+    the held-out phrases alone with `compare.unseen_wording`.
     """
     rng = random.Random(seed)
     train_phrases = {

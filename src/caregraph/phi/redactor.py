@@ -26,14 +26,25 @@ from dataclasses import dataclass, field
 # bare 5-digit number is far more likely to be a lab value, specimen id, or dosage
 # than a postal code, so redacting every `\d{5}` corrupts clinical text. ZIP only
 # fires when preceded by a "zip"/"postal" cue or a US state abbreviation.
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+          r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?")
+_YEAR = r"(?:19|20)\d{2}"
+_TIME = r"[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
+
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
     ("MRN", re.compile(r"\bMRN[:#]?\s*\d{5,10}\b", re.IGNORECASE)),
     ("PHONE", re.compile(r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b")),
     ("EMAIL", re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")),
     # ISO 8601 dates as used in every FHIR `effectiveDateTime` — a HIPAA identifier.
-    ("DATE", re.compile(r"\b\d{4}-\d{2}-\d{2}(?:T[\d:]+)?\b")),
+    # The time and zone go with it, or "2026-06-01T09:30:00Z" leaves pieces behind.
+    ("DATE", re.compile(rf"\b\d{{4}}-\d{{2}}-\d{{2}}(?:{_TIME})?(?!\d)")),
+    ("DATE", re.compile(rf"\b{_YEAR}-(?:0[1-9]|1[0-2])\b(?!-)")),  # FHIR year and month
     ("DATE", re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b")),
+    # Written dates. Safe Harbor allows the year alone, so "in 2023" is left as it is.
+    ("DATE", re.compile(rf"\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+{_YEAR}\b", re.IGNORECASE)),
+    ("DATE", re.compile(
+        rf"\b(?:\d{{1,2}}(?:st|nd|rd|th)?\s+)?{_MONTH},?\s+{_YEAR}\b", re.IGNORECASE)),
     # Cue-word ZIP (case-insensitive): "zip 02139", "postal code: 02139-1234".
     ("ZIP", re.compile(r"(?:zip|postal)(?:\s+code)?[:#]?\s*\d{5}(?:-\d{4})?\b", re.IGNORECASE)),
     # State-abbreviation ZIP: only real USPS state codes, so clinical abbreviations

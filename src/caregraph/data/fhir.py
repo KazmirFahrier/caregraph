@@ -6,8 +6,11 @@ CareGraph's internal schema. Real deployments would use `fhir.resources`.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -65,11 +68,16 @@ def load_bundle(bundle: dict[str, Any]) -> Patient:
         elif rtype == "Observation":
             coding = (res.get("code", {}).get("coding") or [{}])[0]
             qty = res.get("valueQuantity", {})
+            if qty.get("value") is None:
+                # A result with no number is not a result of 0.0. Skip it and say so.
+                _log.warning("Observation %s has no numeric value; skipped",
+                             coding.get("code", "without a code"))
+                continue
             observations.append(
                 Observation(
                     code=coding.get("code", ""),
                     display=coding.get("display", ""),
-                    value=float(qty.get("value", 0.0)),
+                    value=float(qty["value"]),
                     unit=qty.get("unit", ""),
                     effective=res.get("effectiveDateTime", ""),
                 )

@@ -7,7 +7,7 @@ from caregraph.rag import ClinicalRAG, Document, HashingEmbedder, InMemoryVector
 def build_rag() -> ClinicalRAG:
     store = InMemoryVectorStore(HashingEmbedder(dim=256))
     rag = ClinicalRAG(store=store, llm=ScriptedClient())
-    rag.ingest([Document(g["doc_id"], g["text"], {}) for g in guideline_corpus()])
+    rag.ingest([Document(g["doc_id"], g["text"], {}, trust="trusted") for g in guideline_corpus()])
     return rag
 
 

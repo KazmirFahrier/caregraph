@@ -31,11 +31,16 @@ spec:
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef: { name: caregraph-llm, key: api-key }
+            # Without this key the API accepts every caller as "anonymous". Create it once:
+            #   kubectl create secret generic caregraph-api --from-literal=api-key=...
+            - name: CAREGRAPH_API_KEY
+              valueFrom:
+                secretKeyRef: { name: caregraph-api, key: api-key }
           resources:
             requests: { cpu: "250m", memory: "512Mi" }
             limits: { cpu: "1", memory: "1Gi" }
-          readinessProbe:
-            httpGet: { path: /health, port: 8000 }
+          readinessProbe:   # a real search, so a pod without its database gets no traffic
+            httpGet: { path: /ready, port: 8000 }
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:

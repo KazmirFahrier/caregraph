@@ -7,6 +7,7 @@ in faithfulness, refusal accuracy, or red-team resilience stops a bad model ship
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 
@@ -42,6 +43,10 @@ def evaluate_gate(metrics: dict[str, float], thresholds: Thresholds | None = Non
     }
     failures: list[str] = []
     for metric, (label, floor) in checks.items():
-        if metric in metrics and metrics[metric] < floor:
-            failures.append(f"{metric}={metrics[metric]:.3f} < {label}={floor:.2f}")
+        # A score that was never measured is a failure too, or a broken eval run would pass.
+        value = metrics.get(metric, math.nan)
+        if math.isnan(value):
+            failures.append(f"{metric} is missing or not a number")
+        elif value < floor:
+            failures.append(f"{metric}={value:.3f} < {label}={floor:.2f}")
     return GateReport(passed=not failures, metrics=metrics, failures=failures)

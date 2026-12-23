@@ -13,7 +13,7 @@ from caregraph.tools import ToolServer, register_clinical_tools
 
 def build() -> tuple[object, ToolServer]:
     store = InMemoryVectorStore(HashingEmbedder(dim=256))
-    store.add([Document(g["doc_id"], g["text"], {}) for g in guideline_corpus()])
+    store.add([Document(g["doc_id"], g["text"], {}, trust="trusted") for g in guideline_corpus()])
     patient = load_bundle(synthetic_patient())
     server = ToolServer()
     register_clinical_tools(server, {patient.patient_id: patient})

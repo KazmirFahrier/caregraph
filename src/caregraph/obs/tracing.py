@@ -4,9 +4,10 @@
 overhead in tests). `InMemoryTracer` records spans with duration and attributes so we
 can assert on latency and per-stage metrics offline and print a trace in the demo.
 
-In production you swap in `OpenTelemetryTracer` (below, import-guarded), which exports
-the same spans to Arize Phoenix / any OTLP collector for latency, token-cost, and
-faithfulness dashboards across the prompt -> retrieval -> generation path.
+`OpenTelemetryTracer` (below, import-guarded) creates the same spans through the
+OpenTelemetry SDK. Nothing is sent anywhere yet: the provider has no exporter, and the
+service does not use this class. Sending spans to Arize Phoenix needs an OTLP exporter
+added to the provider.
 """
 from __future__ import annotations
 
@@ -65,7 +66,7 @@ class InMemoryTracer:
 
 
 class OpenTelemetryTracer:  # pragma: no cover - requires the `serve` extra
-    """Exports spans to an OTLP collector / Arize Phoenix. Requires `caregraph[serve]`."""
+    """Creates OpenTelemetry spans. No exporter is attached. Requires `caregraph[serve]`."""
 
     def __init__(self, service_name: str = "caregraph") -> None:
         try:

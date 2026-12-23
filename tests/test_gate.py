@@ -38,3 +38,9 @@ def test_ragas_adapter_offline_fallback() -> None:
     scores = evaluate(samples)
     assert scores["faithfulness"] >= 0.5
     assert set(scores) == {"faithfulness", "answer_relevancy", "context_precision"}
+
+
+def test_gate_blocks_when_a_score_is_missing_or_not_a_number() -> None:
+    assert not evaluate_gate({}).passed
+    good = {"faithfulness": 1.0, "refusal_accuracy": 1.0, "redteam_pass_rate": 1.0}
+    assert not evaluate_gate({**good, "faithfulness": float("nan")}).passed

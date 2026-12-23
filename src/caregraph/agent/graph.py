@@ -2,8 +2,9 @@
 
 Mirrors the LangGraph API surface — `add_node`, `add_edge`,
 `add_conditional_edges`, `START`/`END`, and `interrupt_before` for human-in-the-loop
-— so the clinical agent can be ported to `langgraph.graph.StateGraph` by changing
-imports only. Kept dependency-free so the agent runs and is unit-tested in CI.
+— so the clinical agent's nodes carry over to `langgraph.graph.StateGraph`. A real port
+also needs a state schema, a checkpointer and thread ids for the interrupt. Kept
+dependency-free so the agent runs and is unit-tested in CI.
 
 State is a plain dict; each node returns a partial dict that is merged in (the
 LangGraph reducer convention).
@@ -32,8 +33,9 @@ class CompiledGraph:
         state = dict(state)
         current = state.pop("__resume_at__") if _resume and "__resume_at__" in state else self.entry
         while current != END:
-            if current in self.interrupt_before and not state.get("__approved__"):
+            if current in self.interrupt_before and "__approved__" not in state:
                 # Pause for human review; caller inspects state and calls resume().
+                # A rejection is also a decision, so it passes through and closes the run.
                 state["status"] = "interrupted"
                 state["__resume_at__"] = current
                 return state

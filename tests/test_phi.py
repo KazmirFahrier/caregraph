@@ -58,3 +58,21 @@ def test_non_state_abbreviations_are_not_over_redacted() -> None:
     assert "50000" in r.redact("IV 50000 units heparin").text
     assert "40000" in r.redact("PO 40000 daily").text
     assert "[ZIP]" not in r.redact("IV 50000 units").text
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("At 2026-06-01T09:30:00Z", "At [DATE]"),
+    ("At 2026-06-01T09:30:00.000+05:30 in clinic", "At [DATE] in clinic"),
+    ("Since 2026-06", "Since [DATE]"),
+    ("Seen June 1, 2026", "Seen [DATE]"),
+    ("Seen 1st Jun 2026", "Seen [DATE]"),
+    ("Seen in June 2026", "Seen in [DATE]"),
+])
+def test_dates_are_removed_whole(text: str, expected: str) -> None:
+    assert PHIRedactor().redact(text).text == expected
+
+
+@pytest.mark.parametrize("text", [
+    "The 2023 guideline", "eGFR of 45 to 59 mL/min", "LOINC 8480-6", "range 2000-20"])
+def test_years_and_ranges_are_kept(text: str) -> None:
+    assert PHIRedactor().redact(text).text == text
