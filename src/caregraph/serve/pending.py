@@ -12,10 +12,15 @@ import time
 from typing import Any, Protocol, runtime_checkable
 
 
+class PendingStoreFull(RuntimeError):
+    """No room for another paused run. Raised instead of dropping an older one."""
+
+
 @runtime_checkable
 class PendingStore(Protocol):
     def put(self, token: str, state: dict[str, Any]) -> None: ...
     def pop(self, token: str) -> dict[str, Any] | None: ...
+    def peek(self, token: str) -> dict[str, Any] | None: ...
     def __len__(self) -> int: ...
 
 
@@ -29,12 +34,21 @@ class InMemoryPendingStore:
     def put(self, token: str, state: dict[str, Any]) -> None:
         with self._lock:
             self._evict_locked()
+            if len(self._data) >= self.maxsize:
+                raise PendingStoreFull("too many runs are waiting for review; try again later")
             self._data[token] = (state, time.monotonic())
 
     def pop(self, token: str) -> dict[str, Any] | None:
         with self._lock:
             self._evict_locked()
             entry = self._data.pop(token, None)
+            return entry[0] if entry else None
+
+    def peek(self, token: str) -> dict[str, Any] | None:
+        """Read a paused run without using up its token."""
+        with self._lock:
+            self._evict_locked()
+            entry = self._data.get(token)
             return entry[0] if entry else None
 
     def __len__(self) -> int:
@@ -46,7 +60,3 @@ class InMemoryPendingStore:
         now = time.monotonic()
         for tok in [t for t, (_, ts) in list(self._data.items()) if now - ts > self.ttl_s]:
             del self._data[tok]
-        if len(self._data) > self.maxsize:
-            oldest = sorted(self._data, key=lambda k: self._data[k][1])
-            for tok in oldest[: len(self._data) - self.maxsize]:
-                del self._data[tok]

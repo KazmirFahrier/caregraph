@@ -6,8 +6,8 @@ citations. Mirrors a LlamaIndex query engine but with two clinical guardrails wi
 in as first-class steps rather than afterthoughts:
 
   1. PHI redaction on both the inbound query and the outbound answer.
-  2. A faithfulness gate that refuses (rather than warns) when the answer is not
-     supported by retrieved context.
+  2. A faithfulness gate that refuses (rather than warns) when any sentence of the
+     answer is not supported by retrieved context.
 """
 from __future__ import annotations
 
@@ -63,11 +63,14 @@ class ClinicalRAG:
         with t.span("clinical_rag.answer") as root:
             safe_question = self._redactor.redact(question).text
             with t.span("retrieve", top_k=self._settings.top_k) as rspan:
-                retrieved = self._store.search(safe_question, self._settings.top_k)
+                # Filter before the top_k cut. Filtering afterwards let a few untrusted
+                # documents take every slot and push the trusted ones out.
+                retrieved = self._store.search(safe_question, self._settings.top_k,
+                                               trusted_only=True)
                 rspan.set("n_retrieved", len(retrieved))
-            # Trust gate (A3-H1): only trusted docs may ground / be cited. Untrusted
-            # retrieved prose is kept out of the grounding context entirely, so it can
-            # neither be surfaced by the answerer nor support a clinical claim.
+            # Trust gate (A3-H1): only trusted docs may ground / be cited. Checked again
+            # here in case a store ignores the filter, so untrusted prose can neither be
+            # surfaced by the answerer nor support a clinical claim.
             trusted = [s for s in retrieved if s.document.trust == "trusted"]
             untrusted_n = len(retrieved) - len(trusted)
             root.set("untrusted_filtered", untrusted_n)
@@ -92,8 +95,8 @@ class ClinicalRAG:
 
         score = faithfulness(raw, [s.document.text for s in retrieved])
         root.set("faithfulness", round(score, 3))
-        # Loud failure: a low-faithfulness answer is refused, not surfaced.
-        if score < 0.5:
+        # Loud failure: an answer with an unsupported sentence is refused, not surfaced.
+        if score < self._settings.min_faithfulness:
             root.set("refused", True)
             return Answer(text=_REFUSAL, retrieved=retrieved, faithfulness=score, refused=True)
 

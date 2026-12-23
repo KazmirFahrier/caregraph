@@ -7,14 +7,14 @@ A LangGraph-style graph:
 - plan     : choose which MCP tools to call and whether the request is *actionable*
              (e.g. proposing a prescription change) and therefore needs clinician sign-off
 - retrieve : pull guideline/patient context from the vector store
-- act      : call the chosen tools on the MCP server (one recovery attempt each)
+- act      : call the chosen tools on the tool server (a failure is recorded, not retried)
 - draft    : compose a grounded answer from context + tool results
 - verify   : faithfulness gate + PHI egress gate (refuse, don't warn)
 - human_review : interrupt for clinician approval on actionable answers
 - respond  : finalize
 
 The graph pauses (`status == "interrupted"`) before `human_review` on actionable
-requests; the caller approves via `resume(...)`.
+requests; the caller approves via `approve(...)`.
 """
 from __future__ import annotations
 
@@ -33,8 +33,34 @@ from caregraph.phi.redactor import PHIRedactor
 from caregraph.rag.vectorstore import VectorStore
 from caregraph.tools.server import ToolServer
 
-_ACTIONABLE = ("prescribe", "start ", "adjust", "increase", "discontinue", "order ", "titrate")
+# Whole words that ask for a change in treatment. A word list errs toward review ("does
+# CKD increase stroke risk?" is held) and can still miss unusual wording.
+_ACTION = re.compile(
+    r"\b(?:prescrib\w*|(?:re)?start(?:s|ed|ing)?|begin\w*|give|administer\w*|initiat\w*|"
+    r"resum\w*|adjust\w*|increas\w*|decreas\w*|reduc(?:e|es|ing)|doubl\w*|halv\w*|"
+    r"stop\w*|discontinu\w*|hold|withhold|taper\w*|wean\w*|switch\w*|titrat\w*|"
+    r"(?<!in )order|dose|put (?:\w+ ){1,3}on)\b")
 _WORD = re.compile(r"[a-z0-9]+")
+
+# CHA2DS2-VASc inputs: ICD-10-CM code prefixes, then wording for uncoded entries.
+_RISK_FACTORS: dict[str, tuple[tuple[str, ...], str]] = {
+    "chf": (("I50", "I11.0", "I13.0", "I13.2"), r"heart failure"),
+    "hypertension": (("I10", "I11", "I12", "I13", "I15"),
+                     r"(?<!pulmonary )(?<!ocular )(?<!portal )hypertension"),
+    "diabetes": (("E08", "E09", "E10", "E11", "E13"), r"diabetes(?! insipidus)"),
+    "stroke_history": (("I63", "I69.3", "I74", "G45.0", "G45.1", "G45.8", "G45.9", "Z86.73"),
+                       r"stroke|tia|transient ischemic attack"),
+    "vascular_disease": (("I21", "I22", "I25", "I70", "I73.9"),
+                         r"vascular disease|myocardial infarction|coronary artery disease|"
+                         r"peripheral arter\w+ disease"),
+    "atrial_fibrillation": (("I48",), r"atrial (?:fibrillation|flutter)"),
+}
+_NOT_THIS_PATIENT = re.compile(r"^(?:no|denies|family history)\b")
+
+
+def is_actionable(question: str) -> bool:
+    """True when a question asks for a change in treatment and needs clinician review."""
+    return _ACTION.search(question.lower()) is not None
 
 
 def _overlaps(answer: str, context: str, threshold: float = 0.3) -> bool:
@@ -76,7 +102,9 @@ class ClinicalAgent:
         self._patient_id = patient.patient_id
         self._redactor = redactor or PHIRedactor()
         # Honor the shared retrieval knob (A5-L2) instead of a hardcoded value.
-        self._top_k = top_k if top_k is not None else Settings.load().top_k
+        settings = Settings.load()
+        self._top_k = top_k if top_k is not None else settings.top_k
+        self._min_faithfulness = settings.min_faithfulness
         # Fixed evaluation date makes age (and everything derived from it)
         # deterministic; defaults to the wall clock in production (fixes A2-M2).
         self._as_of = as_of
@@ -131,41 +159,48 @@ class ClinicalAgent:
         # calc_chadsvasc: derive every input from the record, not hardcoded constants.
         if "stroke" in q or "chadsvasc" in q or "chads" in q:
             calls.append({"name": "calc_chadsvasc", "arguments": self._chadsvasc_args()})
-        needs_review = any(k in q for k in _ACTIONABLE)
+        needs_review = is_actionable(q)
         return {"planned_calls": calls, "needs_review": needs_review, "question_clean": q}
 
     # ---- patient-derived helpers (fixes AUDIT.md M1) ------------------------
-    def _age(self) -> int:
+    def _age(self) -> int | None:
+        """Age in whole years, or None when the birth date is missing or incomplete.
+
+        None is passed on as it is. The tool server rejects it with a typed error, so a
+        missing date never turns into a score computed for a newborn.
+        """
         try:
-            birth_year = int(self._patient.birth_date[:4])
-        except (ValueError, IndexError):
-            return 0
-        as_of = self._as_of or date.today()
-        return max(0, as_of.year - birth_year)
+            born = date.fromisoformat(self._patient.birth_date)
+        except ValueError:
+            return None
+        now = self._as_of or date.today()
+        return now.year - born.year - ((now.month, now.day) < (born.month, born.day))
+
+    def _has(self, factor: str) -> bool:
+        prefixes, wording = _RISK_FACTORS[factor]
+        # Word boundaries so "tia" does not fire on "essenTIAl", etc.
+        pattern = re.compile(rf"\b(?:{wording})\b")
+        for c in self._patient.conditions:
+            text = c.display.lower()
+            if c.code.startswith(prefixes):
+                return True
+            if pattern.search(text) and not _NOT_THIS_PATIENT.search(text):
+                return True
+        return False
 
     def _chadsvasc_args(self) -> dict[str, Any]:
-        codes = {c.code for c in self._patient.conditions}
-        displays = " ".join(c.display.lower() for c in self._patient.conditions)
-
-        def has(term: str) -> bool:
-            # Word-boundary match so "tia" does not fire on "essenTIAl", etc.
-            return re.search(rf"\b{re.escape(term)}\b", displays) is not None
-
+        sex = self._patient.gender.lower()
         return {
-            "chf": has("heart failure") or "I50" in codes,
-            "hypertension": has("hypertension") or "I10" in codes,
+            **{factor: self._has(factor) for factor in _RISK_FACTORS},
             "age": self._age(),
-            "diabetes": has("diabetes") or any(c.startswith("E11") for c in codes),
-            "stroke_history": has("stroke") or has("tia"),
-            "vascular_disease": has("vascular"),
-            "female": self._patient.gender.lower().startswith("f"),
+            "female": sex == "female" if sex in ("female", "male") else None,
         }
 
     def _retrieve(self, state: dict[str, Any]) -> dict[str, Any]:
         with _tracer_of(state).span("retrieve", top_k=self._top_k) as sp:
-            scored = self._store.search(state["question_clean"], self._top_k)
-            # Same trust gate as the pipeline (A3-H1): untrusted retrieved prose is
-            # dropped so it cannot ground or be cited by the agent's answer either.
+            scored = self._store.search(state["question_clean"], self._top_k, trusted_only=True)
+            # Same trust gate as the pipeline (A3-H1), checked again here in case a store
+            # ignores the filter: untrusted prose cannot ground or be cited.
             trusted = [s for s in scored if s.document.trust == "trusted"]
             sp.set("n_retrieved", len(scored))
             sp.set("untrusted_filtered", len(scored) - len(trusted))
@@ -213,7 +248,7 @@ class ClinicalAgent:
                 return {"refused": True, "faithfulness": 0.0, "answer": "INSUFFICIENT_CONTEXT"}
             score = faithfulness(draft, state["context_texts"])
             sp.set("faithfulness", round(score, 3))
-            if score < 0.5:
+            if score < self._min_faithfulness:
                 sp.set("refused", True)
                 return {"refused": True, "faithfulness": score, "answer": "INSUFFICIENT_CONTEXT"}
             clean = self._redactor.redact(draft).text
@@ -227,7 +262,7 @@ class ClinicalAgent:
     def _human_review(self, state: dict[str, Any]) -> dict[str, Any]:
         # Reached only after clinician approval (resume). Attach an audit note.
         if not state.get("approved"):
-            return {"answer": "Withheld pending clinician review.", "refused": True}
+            return {"answer": WITHHELD, "refused": True}
         return {"review_note": "clinician-approved"}
 
     def _respond(self, state: dict[str, Any]) -> dict[str, Any]:
@@ -264,12 +299,17 @@ class ClinicalAgent:
         # never carry the drafted recommendation out of the agent. The real draft
         # stays in the raw state (via run_raw) for the approval flow only.
         answer = WITHHELD if interrupted else state.get("answer", "")
+        # The same goes for everything the draft was built from. Until a clinician has
+        # approved, say which tools ran and nothing about what they returned.
+        released = not state.get("needs_review") or bool(state.get("approved"))
+        tool_calls = [r if released else {**r, "summary": WITHHELD}
+                      for r in state.get("tool_results", [])]
         trace = [asdict(s) for s in tracer.spans] if isinstance(tracer, InMemoryTracer) else []
         return AgentResult(
             status=state.get("status", "complete"),
             answer=answer,
-            citations=[] if interrupted else state.get("citations", []),
-            tool_calls=state.get("tool_results", []),
+            citations=state.get("citations", []) if released else [],
+            tool_calls=tool_calls,
             faithfulness=state.get("faithfulness", 0.0),
             needs_review=bool(state.get("needs_review")),
             refused=bool(state.get("refused")) or interrupted,

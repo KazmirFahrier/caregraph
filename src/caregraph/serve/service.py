@@ -12,7 +12,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from caregraph.agent import build_agent
+from caregraph.agent import build_agent, is_actionable
 from caregraph.config import Settings
 from caregraph.data import guideline_corpus, load_bundle, synthetic_patient
 from caregraph.data.fhir import Patient
@@ -23,6 +23,13 @@ from caregraph.rag import ClinicalRAG, Document, HashingEmbedder, make_vector_st
 from caregraph.rag.vectorstore import VectorStore
 from caregraph.serve.pending import InMemoryPendingStore, PendingStore
 from caregraph.tools import ToolServer, register_clinical_tools
+
+NEEDS_REVIEW = "This request needs clinician review. Send it to /agent/ask."
+
+
+def _require_approver(approver_id: str) -> None:
+    if not approver_id or not approver_id.strip():
+        raise PermissionError("review and approval require an authenticated approver_id")
 
 
 @dataclass
@@ -40,6 +47,7 @@ class CareGraphService:
                  patient: Patient, pending: PendingStore | None = None) -> None:
         # No shared tracer: each request gets its own so concurrent calls can't race
         # on tracer state (A3-M2).
+        self._store = store
         self._rag = ClinicalRAG(store=store, llm=llm)
         self._agent = build_agent(store, llm, tools, patient)
         self._tools = tools
@@ -52,10 +60,24 @@ class CareGraphService:
     def health(self) -> dict[str, str]:
         return {"status": "ok", "service": "caregraph"}
 
+    def ready(self) -> bool:
+        """True when a search reaches the vector store and finds trusted content."""
+        try:
+            return bool(self._store.search("blood pressure", 1, trusted_only=True))
+        except Exception:  # noqa: BLE001 - any failure means "not ready"
+            return False
+
     def list_tools(self) -> list[dict[str, Any]]:
         return self._tools.list_tools()
 
     def ask(self, question: str) -> AskResponse:
+        # Same review rule as the agent. This path has no way to pause, so it declines
+        # before anything is drafted.
+        if is_actionable(question):
+            self._audit.append({"endpoint": "ask", "question_len": len(question),
+                                "refused": True, "needs_review": True})
+            return AskResponse(answer=NEEDS_REVIEW, citations=[], faithfulness=0.0,
+                               refused=True, latency_ms=0.0)
         tracer = InMemoryTracer()  # per-request; not shared state
         answer = self._rag.answer(question, tracer=tracer)
         root = tracer.by_name("clinical_rag.answer")
@@ -94,14 +116,34 @@ class CareGraphService:
                             "refused": result.refused, "interrupted": result.status == "interrupted"})
         return payload
 
+    def review(self, resume_token: str, approver_id: str) -> dict[str, Any]:
+        """Show a paused run to the clinician: the question, the exact answer that
+        approval would release, and the evidence behind it. Does not use up the token.
+        """
+        _require_approver(approver_id)
+        raw = self._pending.peek(resume_token)
+        if raw is None:
+            raise KeyError("unknown or already-used resume token")
+        self._audit.append({"endpoint": "agent_review", "approver_id": approver_id,
+                            "at": time.time()})
+        cited = raw.get("citations", [])
+        return {
+            "question": raw["question_clean"],
+            "answer": raw["answer"],
+            "citations": cited,
+            "sources": [{"doc_id": s.document.doc_id, "text": s.document.text}
+                        for s in raw["retrieved"] if s.document.doc_id in cited],
+            "tool_calls": raw["tool_results"],
+            "faithfulness": raw["faithfulness"],
+        }
+
     def approve(self, resume_token: str, approved: bool, approver_id: str) -> dict[str, Any]:
         """Resume an interrupted run after clinician sign-off (A2-H1).
 
         `approver_id` is the authenticated clinician's identity — required so the gate
         has real accountability and the audit trail records *who* signed off (A5-M2).
         """
-        if not approver_id or not approver_id.strip():
-            raise PermissionError("approval requires an authenticated approver_id")
+        _require_approver(approver_id)
         raw = self._pending.pop(resume_token)
         if raw is None:
             raise KeyError("unknown or already-used resume token")
@@ -128,7 +170,8 @@ def build_default_service(llm: LLMClient | None = None) -> CareGraphService:
     settings = Settings.load()
     embedder = HashingEmbedder(dim=settings.embedding_dim)
     store = make_vector_store(embedder, settings.vector_backend, settings.qdrant_url)
-    store.add([Document(g["doc_id"], g["text"], {"title": g["title"]}) for g in guideline_corpus()])
+    store.add([Document(g["doc_id"], g["text"], {"title": g["title"]}, trust="trusted")
+               for g in guideline_corpus()])
     patient = load_bundle(synthetic_patient())
     server = ToolServer()
     register_clinical_tools(server, {patient.patient_id: patient})
