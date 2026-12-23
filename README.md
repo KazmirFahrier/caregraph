@@ -71,7 +71,7 @@ python scripts/eval_gate.py         # Phase-4 eval + red-team CI gate (exit 1 on
 python scripts/serve_demo.py        # Phase-5 service core + trace spans (offline)
 uvicorn caregraph.serve.app:app     # Phase-5 real API (needs: pip install -e ".[serve]")
 python -m pip install -e ".[dev]"   # test and lint tools
-python -m pytest -q                 # 191 tests
+python -m pytest -q                 # 194 tests
 ruff check src tests && mypy --strict src/caregraph   # both clean
 ```
 

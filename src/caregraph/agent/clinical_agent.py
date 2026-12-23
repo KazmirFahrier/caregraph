@@ -40,13 +40,13 @@ _ACTION = re.compile(
     r"resum\w*|adjust\w*|increas\w*|decreas\w*|reduc(?:e|es|ing)|doubl\w*|halv\w*|"
     r"stop\w*|discontinu\w*|hold|withhold|taper\w*|wean\w*|switch\w*|titrat\w*|"
     r"(?<!in )order|dose|put (?:\w+ ){1,3}on|"
-    r"(?:should|can|could|may|must) (?:\w+ ){1,4}?(?:take|add|try|treat|be on))\b")
-_PERSON = r"(?:she|he|they|we|i|her|him|them|his|their|my|patient)"
+    r"(?:should|can|could|may|must) (?:\w+ ){1,4}?(?:take|add|use|try|treat|be on))\b")
+_PERSON = r"(?:she|he|they|we|i|her|him|them|his|their|my|patient|woman|man|year)"
 # Uses of those words that ask for a fact and not for treatment. They are taken out before
 # the search, so any other action word in the same question still counts.
 _FACT = re.compile(
-    r"\bgive (?:me|us)\b|"                                    # "give me the target"
-    r"\bstage \w+ (?:start|begin)s?\b|"                       # "where does stage 3b start?"
+    r"\bgive (?:me|us) (?:the|a|an|her|his|their)\b|"         # "give me the target"
+    r"\bdoes (?:\w+ )?stage \w+ (?:start|begin)\b|"           # "when does stage 3b start?"
     r"\bin what order\b|"
     rf"\bwhat (?:is|are) the (?:usual|typical|standard|normal|maximum|recommended) "
     rf"(?:\w+ )?dose\b(?!.*\b{_PERSON}\b)")                    # not "... dose for her"

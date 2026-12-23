@@ -1,8 +1,8 @@
 """Minimal FHIR R4 models and a bundle loader.
 
-Not a full FHIR implementation — a typed subset (Patient, Observation, Condition,
-MedicationRequest) sufficient to demonstrate ingesting Synthea-style bundles into
-CareGraph's internal schema. Real deployments would use `fhir.resources`.
+Not a full FHIR implementation — a typed subset (Patient, Observation, Condition)
+sufficient to demonstrate ingesting Synthea-style bundles into CareGraph's internal
+schema. Medicines are not read. Real deployments would use `fhir.resources`.
 """
 from __future__ import annotations
 

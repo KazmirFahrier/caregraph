@@ -1,18 +1,16 @@
 """PHI redaction guardrail.
 
 HIPAA Safe Harbor names 18 identifier categories. This module ships a fast,
-dependency-free regex baseline covering the highest-risk ones and exposes the same
-interface Microsoft Presidio uses, so a Presidio analyzer can be dropped in for
-production NER-based detection without changing callers.
+dependency-free regex baseline covering the highest-risk ones. A recognizer such as
+Microsoft Presidio would fit behind `redact()`; that adapter is not written.
 
 Design: the guardrail *blocks* — `assert_clean()` raises on residual PHI rather than
 logging and continuing. Loud failure over silent leakage.
 
 Known limitation (AUDIT2 A2-L2): person names are a Safe Harbor identifier that a
 regex baseline cannot reliably detect, so this module does NOT redact names. Name /
-`PERSON` detection requires the NER path (`pip install caregraph[phi]`, Presidio)
-behind this same interface. The synthetic pipeline avoids surfacing patient names
-(it references patient ids), but production must enable the Presidio recognizer.
+`PERSON` detection needs a trained recognizer such as Presidio. The synthetic pipeline
+avoids surfacing patient names (it references patient ids), but production must add one.
 """
 from __future__ import annotations
 
@@ -59,8 +57,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("ZIP", re.compile(r"(?:zip|postal)(?:\s+code)?[:#]?\s*\d{5}(?:-\d{4})?\b", re.IGNORECASE)),
     # State-abbreviation ZIP: only real USPS state codes, so clinical abbreviations
     # like "IV 50000" or "PO 40000" are not mistaken for an address (A3-L2). Codes
-    # that are also medical abbreviations (e.g. "CT") remain inherently ambiguous —
-    # the Presidio NER path resolves those.
+    # that are also medical abbreviations (e.g. "CT") remain inherently ambiguous.
     ("ZIP", re.compile(
         r"\b(?:A[LKZR]|C[AOT]|D[EC]|FL|GA|HI|I[DLNA]|K[SY]|LA|M[EDAINSOT]|"
         r"N[EVHJMYCD]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[TA]|W[AVIY])\s+\d{5}(?:-\d{4})?\b")),

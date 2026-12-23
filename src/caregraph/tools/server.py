@@ -2,8 +2,8 @@
 
 Mirrors the Model Context Protocol surface (`list_tools` == MCP `tools/list`,
 `call_tool` == MCP `tools/call`) with JSON-schema'd inputs and structured results.
-The in-process `ToolServer` here is what a real `mcp.server.Server` would wrap: the
-same `Tool` handlers are exposed over stdio/SSE in Phase 5 without changing callers.
+It runs in process and speaks no MCP transport. A real `mcp.server.Server` would wrap
+the same `Tool` handlers; that wrapper is not written.
 
 Discipline carried from campaign-copilot: a tool that fails returns a typed error
 result the agent can react to — it never raises into the orchestration loop.
